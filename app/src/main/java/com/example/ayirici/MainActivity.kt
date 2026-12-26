@@ -1,8 +1,9 @@
-package com.hayabusamet.ayirici // Kendi paket adınızla aynı tutun
+package com.example.ayirici
 
 import android.app.Activity
 import android.content.ContentUris
-import android.content.Intent
+import android.content.ContentValues
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -10,11 +11,21 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.*
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -37,16 +48,19 @@ data class MediaItem(
     var isPrimaryInDuplicate: Boolean = false
 )
 
-enum class FilterMode { ALL, WHATSAPP, SCREENSHOTS, DUPLICATES }
+enum class FilterMode { ALL, WHATSAPP, SCREENSHOTS, DUPLICATES, LOW_QUALITY }
 
 class MainActivity : AppCompatActivity() {
 
     private val allItems = mutableListOf<MediaItem>()
     private val visibleItems = mutableListOf<MediaItem>()
     private val selectedIds = linkedSetOf<Long>()
+
     private var currentFilter = FilterMode.ALL
+    private var lowQualityThresholdBytes: Long = 50L * 1024L
 
     private lateinit var tvStats: TextView
+    private lateinit var tvThreshold: TextView
     private lateinit var tvStatus: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var rvGallery: RecyclerView
@@ -66,14 +80,39 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val permissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            scanMedia()
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+            val granted = grants.values.any { it }
+            if (granted) {
+                scanMedia()
+            } else {
+                toast("Galeri izni verilmedi. 'Tara' ile tekrar deneyin.")
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        buildUi()
-        ensurePermissionsAndScan()
+        try {
+            buildUi()
+            requestMediaPermissionsOnly()
+        } catch (e: Throwable) {
+            toast("Açılış hatası: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun requestMediaPermissionsOnly() {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES)
+        } else {
+            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val alreadyGranted = perms.all {
+            checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (alreadyGranted) {
+            scanMedia()
+        } else {
+            permissionLauncher.launch(perms)
+        }
     }
 
     private fun buildUi() {
@@ -90,10 +129,9 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(title)
 
-        // Üst aksiyon satırı 1
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 16, 0, 8)
+            setPadding(0, 14, 0, 8)
         }
         row1.addView(makeBtn("Tara", "#2563EB") { scanMedia() }, weightParams())
         row1.addView(makeBtn("Çiftleri Bul", "#7C3AED") { detectDuplicatesAndSelectCopies() }, weightParams())
@@ -103,15 +141,14 @@ class MainActivity : AppCompatActivity() {
         }, weightParams())
         root.addView(row1)
 
-        // Üst aksiyon satırı 2
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 12)
+            setPadding(0, 0, 0, 10)
         }
         row2.addView(makeBtn("Seçilenleri Sil", "#DC2626") {
             deleteSelectedSafely(selectedIds.toList())
         }, weightParams())
-        row2.addView(makeBtn("Çiftlerden 1'ini Sil", "#EA580C") {
+        row2.addView(makeBtn("Çift 1 Sil", "#EA580C") {
             val copyIds = allItems
                 .filter { it.duplicateGroupId != null && !it.isPrimaryInDuplicate }
                 .map { it.id }
@@ -121,25 +158,68 @@ class MainActivity : AppCompatActivity() {
                 deleteSelectedSafely(copyIds)
             }
         }, weightParams())
+        row2.addView(makeBtn("Klasöre Aktar", "#0D9488") {
+            moveSelectedToFolder()
+        }, weightParams())
         root.addView(row2)
 
-        // Filtre butonları
+        tvThreshold = TextView(this).apply {
+            text = "Düşük kalite eşiği: 50 KB altı"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 13f
+        }
+        root.addView(tvThreshold)
+
+        val seekBar = SeekBar(this).apply {
+            max = 500
+            progress = 50
+            setPadding(0, 6, 0, 10)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    val kb = value.coerceAtLeast(1)
+                    lowQualityThresholdBytes = kb * 1024L
+                    tvThreshold.text = "Düşük kalite eşiği: $kb KB altı"
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    if (currentFilter == FilterMode.LOW_QUALITY) {
+                        applyFilterInternal()
+                    }
+                }
+            })
+        }
+        root.addView(seekBar)
+
         val filters = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 10)
+            setPadding(0, 0, 0, 8)
         }
         filters.addView(makeBtn("Hepsi", "#1E293B") { setFilter(FilterMode.ALL) }, weightParams())
         filters.addView(makeBtn("WhatsApp", "#1E293B") { setFilter(FilterMode.WHATSAPP) }, weightParams())
         filters.addView(makeBtn("Ekran G.", "#1E293B") { setFilter(FilterMode.SCREENSHOTS) }, weightParams())
         filters.addView(makeBtn("Çiftler", "#1E293B") { setFilter(FilterMode.DUPLICATES) }, weightParams())
+        filters.addView(makeBtn("Düşük KB", "#1E293B") { setFilter(FilterMode.LOW_QUALITY) }, weightParams())
         root.addView(filters)
 
+        val selectRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 6)
+        }
         tvStats = TextView(this).apply {
             text = "Toplam: 0 | Görünen: 0 | Seçili: 0"
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 13f
         }
-        root.addView(tvStats)
+        selectRow.addView(tvStats, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val btnSelectVisible = makeBtn("Görüneni Seç", "#334155") {
+            visibleItems.forEach { selectedIds.add(it.id) }
+            refreshSelectionUi()
+        }
+        selectRow.addView(btnSelectVisible)
+        root.addView(selectRow)
 
         tvStatus = TextView(this).apply {
             text = ""
@@ -154,7 +234,7 @@ class MainActivity : AppCompatActivity() {
             max = 100
             progress = 0
             visibility = View.GONE
-            setPadding(0, 6, 0, 10)
+            setPadding(0, 4, 0, 8)
         }
         root.addView(progressBar)
 
@@ -174,20 +254,12 @@ class MainActivity : AppCompatActivity() {
             adapter = this@MainActivity.adapter
             setHasFixedSize(true)
         }
-        root.addView(rvGallery, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
+        root.addView(
+            rvGallery,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
 
         setContentView(root)
-    }
-
-    private fun ensurePermissionsAndScan() {
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES)
-        } else {
-            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        permissionLauncher.launch(perms)
     }
 
     private fun scanMedia() {
@@ -203,41 +275,43 @@ class MainActivity : AppCompatActivity() {
                     MediaStore.Images.Media.SIZE,
                     MediaStore.Images.Media.DATE_ADDED
                 )
-                contentResolver.query(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    null,
-                    null,
-                    "${MediaStore.Images.Media.DATE_ADDED} DESC"
-                )?.use { cursor ->
-                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                    val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                    val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH)
-                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-                    val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+                runCatching {
+                    contentResolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        null,
+                        null,
+                        "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                        val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                        val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH)
+                        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                        val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
 
-                    while (cursor.moveToNext()) {
-                        val id = cursor.getLong(idCol)
-                        val name = cursor.getString(nameCol) ?: "IMG_$id"
-                        val bucketRaw = (cursor.getString(bucketCol) ?: "") + " " + (cursor.getString(pathCol) ?: "")
-                        val bucket = when {
-                            bucketRaw.contains("WhatsApp", ignoreCase = true) -> "WhatsApp"
-                            bucketRaw.contains("Screenshot", ignoreCase = true) ||
-                                bucketRaw.contains("Ekran", ignoreCase = true) -> "Ekran Görüntüleri"
-                            else -> "Diğer"
-                        }
-                        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                        list.add(
-                            MediaItem(
-                                id = id,
-                                uri = uri,
-                                name = name,
-                                bucket = bucket,
-                                sizeBytes = cursor.getLong(sizeCol),
-                                dateAdded = cursor.getLong(dateCol)
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getLong(idCol)
+                            val name = cursor.getString(nameCol) ?: "IMG_$id"
+                            val bucketRaw = (cursor.getString(bucketCol) ?: "") + " " + (cursor.getString(pathCol) ?: "")
+                            val bucket = when {
+                                bucketRaw.contains("WhatsApp", ignoreCase = true) -> "WhatsApp"
+                                bucketRaw.contains("Screenshot", ignoreCase = true) ||
+                                    bucketRaw.contains("Ekran", ignoreCase = true) -> "Ekran Görüntüleri"
+                                else -> "Diğer"
+                            }
+                            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                            list.add(
+                                MediaItem(
+                                    id = id,
+                                    uri = uri,
+                                    name = name,
+                                    bucket = bucket,
+                                    sizeBytes = cursor.getLong(sizeCol),
+                                    dateAdded = cursor.getLong(dateCol)
+                                )
                             )
-                        )
+                        }
                     }
                 }
                 list
@@ -251,11 +325,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Önce boyutları aynı olanları gruplar (12.864+ dosyada tam hash okuma yükünü azaltır),
-     * ardından SHA-256 ile birebir çiftleri bulur. Her grupta 1 dosyayı (ilkini) korur,
-     * diğer kopyaları otomatik seçili getirir.
-     */
     private fun detectDuplicatesAndSelectCopies() {
         if (allItems.isEmpty()) return
         setBusy(true, "Çift resimler taranıyor...", 0)
@@ -267,8 +336,13 @@ class MainActivity : AppCompatActivity() {
                     it.isPrimaryInDuplicate = false
                 }
 
-                val bySize = allItems.filter { it.sizeBytes > 0L }.groupBy { it.sizeBytes }
-                val candidates = bySize.values.filter { it.size > 1 }.flatten()
+                val candidates = allItems
+                    .filter { it.sizeBytes > 0L }
+                    .groupBy { it.sizeBytes }
+                    .values
+                    .filter { it.size > 1 }
+                    .flatten()
+
                 val total = candidates.size.coerceAtLeast(1)
                 val byHash = linkedMapOf<String, MutableList<MediaItem>>()
 
@@ -290,7 +364,6 @@ class MainActivity : AppCompatActivity() {
                 var groupCounter = 1
                 byHash.values.filter { it.size > 1 }.forEach { group ->
                     val gid = "DUP-${groupCounter++}"
-                    // En eski veya en büyük dosyayı ana kopya yap
                     val sorted = group.sortedBy { it.dateAdded }
                     sorted.forEachIndexed { idx, item ->
                         item.duplicateGroupId = gid
@@ -331,10 +404,69 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Büyük listelerde tek seferde silme yerine 250'lik parçalarla siler.
-     * Android 11+ (API 30+) üzerinde MediaStore.createDeleteRequest kullanır.
-     */
+    private fun moveSelectedToFolder() {
+        val ids = selectedIds.toList()
+        if (ids.isEmpty()) {
+            toast("Aktarılacak resim seçili değil.")
+            return
+        }
+
+        setBusy(true, "Klasöre aktarılıyor...", 0)
+        lifecycleScope.launch {
+            val movedCount = withContext(Dispatchers.IO) {
+                var ok = 0
+                val total = ids.size.coerceAtLeast(1)
+                ids.forEachIndexed { index, id ->
+                    val item = allItems.firstOrNull { it.id == id } ?: return@forEachIndexed
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, item.name)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(
+                                MediaStore.Images.Media.RELATIVE_PATH,
+                                "${Environment.DIRECTORY_PICTURES}/AyiriciAktarilan"
+                            )
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                    }
+                    val targetUri = contentResolver.insert(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        values
+                    )
+                    if (targetUri != null) {
+                        val copied = try {
+                            contentResolver.openInputStream(item.uri)?.use { input ->
+                                contentResolver.openOutputStream(targetUri)?.use { output ->
+                                    input.copyTo(output)
+                                    true
+                                } ?: false
+                            } ?: false
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val done = ContentValues().apply {
+                                put(MediaStore.Images.Media.IS_PENDING, 0)
+                            }
+                            contentResolver.update(targetUri, done, null, null)
+                        }
+                        if (copied) ok++
+                    }
+                    if (index % 20 == 0) {
+                        val pct = ((index * 100) / total).coerceIn(0, 99)
+                        withContext(Dispatchers.Main) {
+                            progressBar.progress = pct
+                            tvStatus.text = "Aktarılıyor: $index / $total"
+                        }
+                    }
+                }
+                ok
+            }
+            setBusy(false, "", 0)
+            toast("$movedCount dosya Pictures/AyiriciAktarilan klasörüne kopyalandı.")
+        }
+    }
+
     private fun deleteSelectedSafely(ids: List<Long>) {
         if (ids.isEmpty()) {
             toast("Silinecek resim seçili değil.")
@@ -353,7 +485,7 @@ class MainActivity : AppCompatActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     pendingDeleteIds = chunk
                     val intentSender = MediaStore.createDeleteRequest(contentResolver, uris).intentSender
-                    deleteSenderLauncher.launch(IntentSenderRequestCompat(intentSender))
+                    deleteSenderLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
                 } else {
                     lifecycleScope.launch {
                         setBusy(true, "Dosyalar siliniyor...", 0)
@@ -375,9 +507,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun IntentSenderRequestCompat(sender: android.content.IntentSender) =
-        androidx.activity.result.IntentSenderRequest.Builder(sender).build()
-
     private fun removeDeletedFromLists(ids: List<Long>) {
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
@@ -398,6 +527,7 @@ class MainActivity : AppCompatActivity() {
             FilterMode.WHATSAPP -> allItems.filter { it.bucket == "WhatsApp" }
             FilterMode.SCREENSHOTS -> allItems.filter { it.bucket == "Ekran Görüntüleri" }
             FilterMode.DUPLICATES -> allItems.filter { it.duplicateGroupId != null }
+            FilterMode.LOW_QUALITY -> allItems.filter { it.sizeBytes in 1..lowQualityThresholdBytes }
         }
         visibleItems.addAll(filtered)
         adapter.notifyDataSetChanged()
@@ -428,7 +558,7 @@ class MainActivity : AppCompatActivity() {
     private fun makeBtn(label: String, hexColor: String, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
-            textSize = 12f
+            textSize = 11f
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(hexColor))
@@ -451,8 +581,12 @@ private class GalleryAdapter(
     private val onToggle: (MediaItem) -> Unit
 ) : RecyclerView.Adapter<GalleryAdapter.VH>() {
 
-    class VH(val container: FrameLayout, val image: ImageView, val badge: TextView, val check: CheckBox) :
-        RecyclerView.ViewHolder(container)
+    class VH(
+        val container: FrameLayout,
+        val image: ImageView,
+        val badge: TextView,
+        val check: CheckBox
+    ) : RecyclerView.ViewHolder(container)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val ctx = parent.context
@@ -499,7 +633,6 @@ private class GalleryAdapter(
             holder.badge.visibility = View.GONE
         }
 
-        // Küçük önizleme (OOM önlemek için sampleSize ile yükleme)
         holder.image.setImageBitmap(decodeThumbnail(holder.image.context, item.uri))
         holder.container.setOnClickListener { onToggle(item) }
     }
