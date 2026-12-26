@@ -6,13 +6,17 @@ import android.app.AlertDialog
 import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.ContentValues
-import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Size
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
@@ -47,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var kategoriKutu: LinearLayout
     private lateinit var kaliteBar: SeekBar
     private lateinit var kaliteYazi: TextView
+    private var sesUreteci: ToneGenerator? = null
 
     private val tumResimler = mutableListOf<ResimOge>()
     private val seciliIdler = mutableSetOf<Long>()
@@ -65,55 +70,121 @@ class MainActivity : Activity() {
     )
     private var aktifKategori = "Hepsi"
 
+    private fun dinkSes(tip: Int = ToneGenerator.TONE_PROP_BEEP) {
+        try {
+            if (sesUreteci == null) {
+                sesUreteci = ToneGenerator(AudioManager.STREAM_MUSIC, 65)
+            }
+            sesUreteci?.startTone(tip, 65)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun yuvarlakArkaPlan(
+        renkHex: String,
+        radiusDp: Float = 24f,
+        kenarHex: String? = null
+    ): GradientDrawable {
+        val scale = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * scale
+            setColor(Color.parseColor(renkHex))
+            if (kenarHex != null) {
+                setStroke((1f * scale).toInt().coerceAtLeast(1), Color.parseColor(kenarHex))
+            }
+        }
+    }
+
+    private fun stilButon(
+        metin: String,
+        dolguHex: String,
+        yaziHex: String = "#FFFFFF",
+        onClick: () -> Unit
+    ): Button {
+        return Button(this).apply {
+            text = metin
+            setTextColor(Color.parseColor(yaziHex))
+            textSize = 13f
+            isAllCaps = false
+            background = yuvarlakArkaPlan(dolguHex, 20f)
+            val padX = (14 * resources.displayMetrics.density).toInt()
+            val padY = (10 * resources.displayMetrics.density).toInt()
+            setPadding(padX, padY, padX, padY)
+            setOnClickListener {
+                dinkSes()
+                onClick()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val ana = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 48, 24, 24)
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(24, 56, 24, 24)
         }
+
+        val baslikTv = TextView(this).apply {
+            text = "Resim Ayirici"
+            textSize = 24f
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setPadding(4, 0, 0, 12)
+        }
+        ana.addView(baslikTv)
 
         val ustSatir = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val taraBtn = Button(this).apply {
-            text = "Tara"
-            setOnClickListener { izinKontrolVeTara() }
-        }
-        val tumunuSecBtn = Button(this).apply {
-            text = "Gruptakileri Seç"
-            setOnClickListener { gruptakileriSec() }
-        }
-        val temizleSecimBtn = Button(this).apply {
-            text = "Seçimi Kaldır"
-            setOnClickListener {
-                seciliIdler.clear()
-                listeyiCiz()
+        val taraBtn = stilButon("↻ Tara", "#2563EB") { izinKontrolVeTara() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = 8
             }
         }
+        val secBtn = stilButon("☑ Grubu Seç", "#1E293B") { gruptakileriSec() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = 8
+            }
+        }
+        val temizleBtn = stilButon("✕ Temizle", "#1E293B") {
+            seciliIdler.clear()
+            listeyiCiz()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
         ustSatir.addView(taraBtn)
-        ustSatir.addView(tumunuSecBtn)
-        ustSatir.addView(temizleSecimBtn)
+        ustSatir.addView(secBtn)
+        ustSatir.addView(temizleBtn)
         ana.addView(ustSatir)
 
         val islemSatir = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 12, 0, 12)
         }
-        val silBtn = Button(this).apply {
-            text = "Seçilenleri Sil"
-            setOnClickListener { secilenleriSil() }
+        val silBtn = stilButon("🗑 Seçilenleri Sil", "#DC2626") { secilenleriSil() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = 10
+            }
         }
-        val aktarBtn = Button(this).apply {
-            text = "Aktar"
-            setOnClickListener { aktarDialogAc() }
+        val aktarBtn = stilButon("📁 Klasöre Aktar", "#0D9488") { aktarDialogAc() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         islemSatir.addView(silBtn)
         islemSatir.addView(aktarBtn)
         ana.addView(islemSatir)
 
+        val filtreKart = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = yuvarlakArkaPlan("#1E293B", 18f, "#334155")
+            setPadding(20, 14, 20, 14)
+        }
         kaliteYazi = TextView(this).apply {
             text = "Düşük kalite eşiği: ${minBoyutKb} KB altı"
-            setPadding(0, 12, 0, 4)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 13f
         }
         kaliteBar = SeekBar(this).apply {
             max = 500
@@ -123,24 +194,37 @@ class MainActivity : Activity() {
                     minBoyutKb = progress.coerceAtLeast(10)
                     kaliteYazi.text = "Düşük kalite eşiği: ${minBoyutKb} KB altı"
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    dinkSes(ToneGenerator.TONE_PROP_PROMPT)
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     yenidenSiniflandirVeCiz()
                 }
             })
         }
-        ana.addView(kaliteYazi)
-        ana.addView(kaliteBar)
+        filtreKart.addView(kaliteYazi)
+        filtreKart.addView(kaliteBar)
+        ana.addView(filtreKart)
 
-        val sekmeKaydir = HorizontalScrollView(this)
+        val sekmeKaydir = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 14, 0, 8)
+        }
         val sekmeKutu = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (kat in kategoriler) {
-            val btn = Button(this).apply {
-                text = kat
-                setOnClickListener {
-                    aktifKategori = kat
-                    listeyiCiz()
-                }
+            val aktif = kat == aktifKategori
+            val btn = stilButon(
+                kat,
+                if (aktif) "#38BDF8" else "#1E293B",
+                if (aktif) "#0F172A" else "#CBD5E1"
+            ) {
+                aktifKategori = kat
+                listeyiCiz()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = 10 }
             }
             sekmeKutu.addView(btn)
         }
@@ -148,8 +232,10 @@ class MainActivity : Activity() {
         ana.addView(sekmeKaydir)
 
         durumYazi = TextView(this).apply {
-            text = "Başlamak için Tara butonuna bas."
-            setPadding(0, 12, 0, 12)
+            text = "Resimler taranıyor..."
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 13f
+            setPadding(4, 6, 4, 10)
         }
         ana.addView(durumYazi)
 
@@ -166,6 +252,12 @@ class MainActivity : Activity() {
 
         setContentView(ana)
         izinKontrolVeTara()
+    }
+
+    override fun onDestroy() {
+        sesUreteci?.release()
+        sesUreteci = null
+        super.onDestroy()
     }
 
     private fun izinKontrolVeTara() {
@@ -282,6 +374,54 @@ class MainActivity : Activity() {
         listeyiCiz()
     }
 
+    private fun onizlemeAc(oge: ResimOge) {
+        dinkSes()
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, oge.id)
+        val kutu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(24, 24, 24, 24)
+        }
+        val buyukImg = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (340 * resources.displayMetrics.density).toInt()
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            try {
+                contentResolver.openInputStream(uri)?.use { setImageBitmap(BitmapFactory.decodeStream(it)) }
+            } catch (_: Exception) {
+            }
+        }
+        val kb = oge.boyut / 1024
+        val bilgiTv = TextView(this).apply {
+            text = "${oge.ad}\n${oge.kategori} • ${kb} KB • ${oge.genislik}x${oge.yukseklik}\n${oge.yol}"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 12f
+            setPadding(0, 16, 0, 0)
+        }
+        kutu.addView(buyukImg)
+        kutu.addView(bilgiTv)
+
+        AlertDialog.Builder(this)
+            .setTitle("Önizleme")
+            .setView(kutu)
+            .setPositiveButton("Sil") { _, _ ->
+                dinkSes(ToneGenerator.TONE_PROP_NACK)
+                seciliIdler.clear()
+                seciliIdler.add(oge.id)
+                secilenleriSil()
+            }
+            .setNeutralButton("Aktar") { _, _ ->
+                dinkSes()
+                seciliIdler.clear()
+                seciliIdler.add(oge.id)
+                aktarDialogAc()
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
     private fun listeyiCiz() {
         kategoriKutu.removeAllViews()
         val gruplar = gorunenGruplar()
@@ -290,48 +430,50 @@ class MainActivity : Activity() {
         for ((baslik, ogeler) in gruplar) {
             val baslikSatir = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 24, 0, 8)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 22, 0, 8)
             }
             val baslikTv = TextView(this).apply {
-                text = "$baslik (${ogeler.size})"
-                textSize = 18f
+                text = "📂 $baslik (${ogeler.size})"
+                textSize = 17f
+                setTextColor(Color.parseColor("#F8FAFC"))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val grubuSecBtn = Button(this).apply {
-                text = "Tümünü Seç"
-                setOnClickListener {
-                    ogeler.forEach { seciliIdler.add(it.id) }
-                    listeyiCiz()
-                }
+            val grubuSecBtn = stilButon("Tümünü Seç", "#334155") {
+                ogeler.forEach { seciliIdler.add(it.id) }
+                listeyiCiz()
             }
             baslikSatir.addView(baslikTv)
             baslikSatir.addView(grubuSecBtn)
             kategoriKutu.addView(baslikSatir)
 
-            val yatayScroll = HorizontalScrollView(this)
+            val yatayScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
             val satir = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
             for (oge in ogeler.take(80)) {
+                val secili = seciliIdler.contains(oge.id)
                 val kart = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(8, 8, 16, 8)
-                }
-                val cb = CheckBox(this).apply {
-                    text = oge.ad.take(12)
-                    isChecked = seciliIdler.contains(oge.id)
-                    setOnCheckedChangeListener { _, checked ->
-                        if (checked) seciliIdler.add(oge.id) else seciliIdler.remove(oge.id)
-                        durumYazi.text = "Toplam: ${tumResimler.size} | Görünen: ${gruplar.values.sumOf { it.size }} | Seçili: ${seciliIdler.size}"
-                    }
+                    background = yuvarlakArkaPlan(
+                        if (secili) "#172554" else "#1E293B",
+                        16f,
+                        if (secili) "#38BDF8" else "#334155"
+                    )
+                    setPadding(12, 12, 12, 10)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = 14 }
                 }
                 val img = ImageView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(240, 240)
+                    layoutParams = LinearLayout.LayoutParams(250, 250)
                     scaleType = ImageView.ScaleType.CENTER_CROP
+                    setOnClickListener { onizlemeAc(oge) }
                 }
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, oge.id)
                 try {
                     if (Build.VERSION.SDK_INT >= 29) {
-                        img.setImageBitmap(contentResolver.loadThumbnail(uri, Size(240, 240), null))
+                        img.setImageBitmap(contentResolver.loadThumbnail(uri, Size(250, 250), null))
                     } else {
                         contentResolver.openInputStream(uri)?.use {
                             img.setImageBitmap(BitmapFactory.decodeStream(it))
@@ -339,6 +481,16 @@ class MainActivity : Activity() {
                     }
                 } catch (_: Exception) {
                     img.visibility = View.GONE
+                }
+                val cb = CheckBox(this).apply {
+                    text = oge.ad.take(12)
+                    setTextColor(Color.parseColor("#E2E8F0"))
+                    isChecked = secili
+                    setOnCheckedChangeListener { _, checked ->
+                        dinkSes(ToneGenerator.TONE_PROP_PROMPT)
+                        if (checked) seciliIdler.add(oge.id) else seciliIdler.remove(oge.id)
+                        durumYazi.text = "Toplam: ${tumResimler.size} | Görünen: ${gruplar.values.sumOf { it.size }} | Seçili: ${seciliIdler.size}"
+                    }
                 }
                 kart.addView(img)
                 kart.addView(cb)
